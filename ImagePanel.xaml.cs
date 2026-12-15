@@ -35,6 +35,7 @@ using QuickLook.Common.Annotations;
 using QuickLook.Common.ExtensionMethods;
 using QuickLook.Common.Helpers;
 using QuickLook.Common.Plugin;
+using QuickLook.Plugin.FitsViewer;
 
 namespace QuickLook.Plugin.ImageViewer
 {
@@ -51,7 +52,7 @@ namespace QuickLook.Plugin.ImageViewer
         private DateTime _lastZoomTime = DateTime.MinValue;
         private double _maxZoomFactor = 3d;
         private Visibility _metaIconVisibility = Visibility.Visible;
-        private Dictionary<string, string> _meta;
+        private IReadOnlyList<HeaderEntry> _meta;
         private double _minZoomFactor = 0.1d;
         private BitmapScalingMode _renderMode = BitmapScalingMode.Linear;
         private bool _showZoomLevelInfo = true;
@@ -87,7 +88,7 @@ namespace QuickLook.Plugin.ImageViewer
             viewPanel.ManipulationDelta += ViewPanel_ManipulationDelta;
         }
 
-        internal ImagePanel(ContextObject context, Dictionary<string, string> meta) : this()
+        internal ImagePanel(ContextObject context, IReadOnlyList<HeaderEntry> meta) : this()
         {
             ContextObject = context;
             _meta = meta;
@@ -261,16 +262,23 @@ namespace QuickLook.Plugin.ImageViewer
         private void ShowMeta()
         {
             textMeta.Inlines.Clear();
-            _meta?.ForEach(m =>
+            foreach (var m in _meta)
             {
+                // Also leaves out HISTORY and COMMENT, which have no value and can fill the window
                 if (string.IsNullOrWhiteSpace(m.Key) || string.IsNullOrWhiteSpace(m.Value))
-                    return;
+                    continue;
 
                 textMeta.Inlines.Add(new Run(m.Key) { FontWeight = FontWeights.SemiBold });
                 textMeta.Inlines.Add(": ");
                 textMeta.Inlines.Add(m.Value);
+                if (!string.IsNullOrWhiteSpace(m.Comment))
+                {
+                    var comment = new Run("  " + m.Comment);
+                    comment.Foreground = Brushes.Gray;
+                    textMeta.Inlines.Add(comment);
+                }
                 textMeta.Inlines.Add("\r\n");
-            });
+            }
             textMeta.Inlines.Remove(textMeta.Inlines.LastInline);
             if (!textMeta.Inlines.Any())
                 MetaIconVisibility = Visibility.Collapsed;

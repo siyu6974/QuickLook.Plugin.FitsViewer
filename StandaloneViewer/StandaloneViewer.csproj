@@ -84,6 +84,9 @@
       <Generator>MSBuild:Compile</Generator>
       <SubType>Designer</SubType>
     </Page>
+    <Compile Include="..\FitsFile.cs">
+      <Link>FitsFile.cs</Link>
+    </Compile>
     <Compile Include="AnimatedImage.cs" />
     <Compile Include="AnimationProvider.cs" />
     <Compile Include="App.xaml.cs">

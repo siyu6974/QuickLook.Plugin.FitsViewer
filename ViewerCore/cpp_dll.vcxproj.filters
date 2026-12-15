@@ -24,7 +24,7 @@
     <ClInclude Include="FitsImage.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="downscale.h">
+    <ClInclude Include="ImageDim.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="Stretch.h">
@@ -49,9 +49,7 @@
     </ClCompile>
   </ItemGroup>
   <ItemGroup>
-    <Library Include="CCfits.lib" />
     <Library Include="cfitsio.lib" />
-    <Library Include="CCfits32.lib" />
     <Library Include="cfitsio32.lib" />
   </ItemGroup>
   <ItemGroup>
