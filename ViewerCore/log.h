@@ -1,12 +1,17 @@
-﻿#pragma once
+#pragma once
 #include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <memory>
+#include <sstream>
+#include <stdexcept>
 #include <string>
 #include <locale>
 #include <codecvt>
 #include <ShlObj.h>  // Include for SHGetFolderPath
 #include <chrono>
 
-const string LogFileName = "QuickFITS.log";
+const std::string LogFileName = "QuickFITS.log";
 
 template<typename ... Args>
 std::string string_format(const std::string& format, Args ... args)
@@ -19,7 +24,7 @@ std::string string_format(const std::string& format, Args ... args)
     return std::string(buf.get(), buf.get() + size - 1); // We don't want the '\0' inside
 }
 
-std::string stringDateTime() {
+inline std::string stringDateTime() {
     auto now = std::chrono::system_clock::now();
     auto nowAsTimeT = std::chrono::system_clock::to_time_t(now);
     auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()) % 1000;
@@ -36,7 +41,7 @@ std::string stringDateTime() {
     return dateTimeString.str();
 }
 
-void writeToLogFile(const std::string& message) {
+inline void writeToLogFile(const std::string& message) {
 #ifndef ENABLE_LOGGING
     return;
 #endif
@@ -55,7 +60,7 @@ void writeToLogFile(const std::string& message) {
     logFile.close();
 }
 
-void writeToLogFile(const std::wstring& message) {
+inline void writeToLogFile(const std::wstring& message) {
 #ifndef ENABLE_LOGGING
     return;
 #endif

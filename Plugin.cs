@@ -20,129 +20,23 @@
 
 using System;
 using System.IO;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using QuickLook.Common.Plugin;
-using System.Runtime.InteropServices;
-using System.Windows.Media.Imaging;
-using System.Windows.Media;
 using QuickLook.Plugin.ImageViewer;
-using System.Text;
-using System.Collections.Generic;
 
 namespace QuickLook.Plugin.FitsViewer
 {
-    public struct ImageDim
-    {
-        public int nx;
-        public int ny;
-        public int nc;
-        public int depth;
-    };
-
-
     public class Plugin : IViewer
     {
-        internal static class NativeMethods
-        {
-            private static readonly bool Is64 = Environment.Is64BitProcess;
+        // .fz is the extension fpack gives compressed files, as in image.fits.fz
+        private static readonly string[] Extensions = { ".fits", ".fit", ".fts", ".fz" };
 
-            [DllImport(@"viewer_core.dll", EntryPoint = "FitsImageCreate", CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
-            public static extern IntPtr FitsImageCreate64(IntPtr path);
-
-            [DllImport(@"viewer_core.dll", EntryPoint = "FitsImageGetMeta", CallingConvention = CallingConvention.Cdecl)]
-            public static extern ImageDim FitsImageGetMeta64(IntPtr ptr);
-
-            [DllImport(@"viewer_core.dll", EntryPoint = "FitsImageGetPixData", CallingConvention = CallingConvention.Cdecl)]
-            public static extern void FitsImageGetPixData64(IntPtr ptr, byte[] data);
-
-            [DllImport(@"viewer_core.dll", EntryPoint = "FitsImageGetHeader", CallingConvention = CallingConvention.Cdecl)]
-            public static extern int FitsImageGetHeader64(IntPtr ptr, [MarshalAs(UnmanagedType.LPStr)] StringBuilder sb);
-
-            [DllImport(@"viewer_core.dll", EntryPoint = "FitsImageGetOutputDim", CallingConvention = CallingConvention.Cdecl)]
-            public static extern ImageDim FitsImageGetOutputDim64(IntPtr ptr);
-
-            [DllImport(@"viewer_core.dll", EntryPoint = "FitsImageDestroy", CallingConvention = CallingConvention.Cdecl)]
-            public static extern void FitsImageDestroy64(IntPtr ptr);
-
-
-            [DllImport(@"viewer_core32.dll", EntryPoint = "FitsImageCreate", CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
-            public static extern IntPtr FitsImageCreate32(IntPtr path);
-
-            [DllImport(@"viewer_core32.dll", EntryPoint = "FitsImageGetMeta", CallingConvention = CallingConvention.Cdecl)]
-            public static extern ImageDim FitsImageGetMeta32(IntPtr ptr);
-
-            [DllImport(@"viewer_core32.dll", EntryPoint = "FitsImageGetPixData", CallingConvention = CallingConvention.Cdecl)]
-            public static extern void FitsImageGetPixData32(IntPtr ptr, byte[] data);
-
-            [DllImport(@"viewer_core32.dll", EntryPoint = "FitsImageGetHeader", CallingConvention = CallingConvention.Cdecl)]
-            public static extern int FitsImageGetHeader32(IntPtr ptr, [MarshalAs(UnmanagedType.LPStr)] StringBuilder sb);
-
-            [DllImport(@"viewer_core32.dll", EntryPoint = "FitsImageGetOutputDim", CallingConvention = CallingConvention.Cdecl)]
-            public static extern ImageDim FitsImageGetOutputDim32(IntPtr ptr);
-
-            [DllImport(@"viewer_core32.dll", EntryPoint = "FitsImageDestroy", CallingConvention = CallingConvention.Cdecl)]
-            public static extern void FitsImageDestroy32(IntPtr ptr);
-
-            public static IntPtr FitsImageCreate(string path)
-            {
-                return Is64 ? FitsImageCreate64(Marshal.StringToHGlobalAnsi(path)) : FitsImageCreate32(Marshal.StringToHGlobalAnsi(path));
-            }
-
-            public static ImageDim FitsImageGetMeta(IntPtr ptr)
-            {
-                return Is64 ? FitsImageGetMeta64(ptr) : FitsImageGetMeta32(ptr);
-            }
-
-            public static void FitsImageGetPixData(IntPtr ptr, byte[] data)
-            {
-                if (Is64)
-                    FitsImageGetPixData64(ptr, data);
-                else
-                    FitsImageGetPixData32(ptr, data);
-            }
-
-            public static Dictionary<string, string> FitsImageGetHeader(IntPtr ptr)
-            {
-                var len = Is64 ? FitsImageGetHeader64(ptr, null) : FitsImageGetHeader32(ptr, null);
-                if (len <= 0)
-                    return null;
-
-                var sb = new StringBuilder(len + 1);
-                var _ = Is64 ? FitsImageGetHeader64(ptr, sb) : FitsImageGetHeader32(ptr, sb);
-                string h_str = sb.ToString();
-                var header = new Dictionary<string, string>();
-                var test = h_str.Split(';');
-                foreach (string entry in h_str.Split(new string[] { "; " }, StringSplitOptions.RemoveEmptyEntries))
-                {
-                    var kv = entry.Split(':');
-                    header.Add(kv[0], kv[1]);
-                }
-                return header;
-            }
-
-            public static ImageDim FitsImageGetOutputDim(IntPtr ptr)
-            {
-                return Is64 ? FitsImageGetOutputDim64(ptr) : FitsImageGetOutputDim32(ptr);
-            }
-
-            public static void FitsImageDestroy(IntPtr ptr)
-            {
-                if (Is64)
-                {
-                    FitsImageDestroy64(ptr);
-                }
-                else
-                {
-                    FitsImageDestroy32(ptr);
-                }
-            }
-        }
-
+        private FitsFile _fits;
+        private ImagePanel _ip;
 
         public int Priority => 0;
-        private ImagePanel _ip;
-        private IntPtr _fitsImagePtr;
 
         public void Init()
         {
@@ -150,57 +44,76 @@ namespace QuickLook.Plugin.FitsViewer
 
         public bool CanHandle(string path)
         {
-            return !Directory.Exists(path) && (path.ToLower().EndsWith(".fits") ||
-                path.ToLower().EndsWith(".fit") || path.ToLower().EndsWith(".fts"));
+            return !Directory.Exists(path) &&
+                Extensions.Any(extension => path.EndsWith(extension, StringComparison.OrdinalIgnoreCase));
         }
 
 
         public void Prepare(string path, ContextObject context)
         {
-            _fitsImagePtr = NativeMethods.FitsImageCreate(path);
-            ImageDim outputDim = NativeMethods.FitsImageGetOutputDim(_fitsImagePtr);
+            _fits = new FitsFile(path);
 
-            var size = new Size(outputDim.nx, outputDim.ny);
-            context.SetPreferredSizeFit(size, 0.8);
+            if (_fits.HasImage)
+                context.SetPreferredSizeFit(new Size(_fits.OutputDim.nx, _fits.OutputDim.ny), 0.8);
+            else
+                context.PreferredSize = new Size(800, 600);
         }
 
 
         public void View(string path, ContextObject context)
         {
-            var header = NativeMethods.FitsImageGetHeader(_fitsImagePtr);
+            context.Title = $"{Path.GetFileName(path)}";
 
-            ImageDim outputDim = NativeMethods.FitsImageGetOutputDim(_fitsImagePtr);
-
-            byte[] img = new byte[outputDim.nx * outputDim.ny * outputDim.nc];
-            NativeMethods.FitsImageGetPixData(_fitsImagePtr, img);
-
-            BitmapSource bitmapSource;
-            int rawStride = outputDim.nx * outputDim.nc;
-            if (outputDim.nc == 3)
+            var image = _fits.Render();
+            if (image != null)
             {
-                bitmapSource = BitmapSource.Create(outputDim.nx, outputDim.ny, 96, 96, PixelFormats.Rgb24, null, img, rawStride);
+                _ip = new ImagePanel(context, _fits.Header);
+                context.ViewerContent = _ip;
+                _ip.Source = image;
             }
             else
             {
-                bitmapSource = BitmapSource.Create(outputDim.nx, outputDim.ny, 96, 96, PixelFormats.Gray8, null, img, rawStride);
+                context.ViewerContent = CreateTextView(_fits);
             }
 
-            _ip = new ImagePanel(context, header);
-
-            context.ViewerContent = _ip;
-            context.Title = $"{Path.GetFileName(path)}";
-            _ip.Source = bitmapSource;
+            // Lets go of the file, so that it can be deleted while it is shown.
+            _fits.Dispose();
 
             context.IsBusy = false;
         }
 
         public void Cleanup()
         {
-            if (_fitsImagePtr != IntPtr.Zero)
-                NativeMethods.FitsImageDestroy(_fitsImagePtr);
+            _fits?.Dispose();
+            _fits = null;
 
             _ip?.Dispose();
             _ip = null;
+        }
+
+
+        // For a file whose image cannot be shown: says so, and lists the header.
+        private static UIElement CreateTextView(FitsFile fits)
+        {
+            string message;
+            if (fits.HasImage)
+                message = "The image in this file cannot be read.";
+            else if (fits.Header.Count > 0)
+                message = "This file has no image to show, or is not complete.";
+            else
+                message = "This file cannot be read as FITS.";
+
+            var cards = fits.Header.Select(card =>
+                card.Key + (card.Value == "" ? "" : " = " + card.Value) + (card.Comment == "" ? "" : "  / " + card.Comment));
+
+            var text = new TextBlock
+            {
+                Text = message + Environment.NewLine + Environment.NewLine + string.Join(Environment.NewLine, cards),
+                Margin = new Thickness(20),
+                TextWrapping = TextWrapping.Wrap
+            };
+            text.SetResourceReference(TextBlock.ForegroundProperty, "WindowTextForeground");
+            return new ScrollViewer { Content = text, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         }
     }
 }

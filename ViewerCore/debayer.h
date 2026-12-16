@@ -18,146 +18,86 @@
 	USA
 */
 
+// Super-pixel debayering, kept in step with the Mac version of QuickFITS.
 
 #ifndef debayer_h
 #define debayer_h
 
-#include <CCfits/CCfits>
+#include <algorithm>
+#include <cstddef>
+#include <stdexcept>
+#include <string>
+#include <utility>
 #include <valarray>
 
-
-using std::string;
-using namespace CCfits;
-
-template <typename T>
-void super_pixel_RGGB(const std::valarray<T>& buf, std::valarray<T>& newbuf, int width, int height, int factor);
-
-template <typename T>
-void super_pixel_BGGR(const std::valarray<T>& buf, std::valarray<T>& newbuf, int width, int height, int factor);
-
-template <typename T>
-void super_pixel_GBRG(const std::valarray<T>& buf, std::valarray<T>& newbuf, int width, int height, int factor);
-
-template <typename T>
-void super_pixel_GRBG(const std::valarray<T>& buf, std::valarray<T>& newbuf, int width, int height, int factor);
+#include <ppl.h>
 
 
-template <typename T>
-void super_pixel(const std::valarray<T>& buf, std::valarray<T>& newbuf, int width, int height, string pattern, int factor) {
-    if (pattern == "RGGB") {
-        super_pixel_RGGB(buf, newbuf, width, height, factor);
-    }
-    else if (pattern == "BGGR") {
-        super_pixel_BGGR(buf, newbuf, width, height, factor);
-    }
-    else if (pattern == "GBRG") {
-        super_pixel_GBRG(buf, newbuf, width, height, factor);
-    }
-    else if (pattern == "GRBG") {
-        super_pixel_GRBG(buf, newbuf, width, height, factor);
-    }
-    else {
-        throw 0;
-    }
-}
-
-// NOTE: Using line/column skipping for downscaling
-// pixing binning is too slow to have any performance gain
-template <typename T>
-void super_pixel_RGGB(const std::valarray<T>& buf, std::valarray<T>& newbuf, int width, int height, int factor) {
-    int outRowLength = width / (2 * factor);
-    int outPlaneSize = outRowLength * (height / (2 * factor));
-    for (int row = 0, iout = 0; row + 1 < height; row += 2 * factor, iout++) {
-        for (int col = 0, jout = 0; col + 1 < width; col += 2 * factor, jout++) {
-            int idx = iout * outRowLength + jout;
-            int cur = row * width + col;
-            int right = cur + 1;
-            int down = cur + width;
-            int down_right = down + 1;
-
-            newbuf[idx] = buf[cur];
-            float tmp = buf[right] / 2 + buf[down] / 2;
-            newbuf[idx + outPlaneSize] = (T)tmp;
-            newbuf[idx + outPlaneSize * 2] = buf[down_right];
-        }
-    }
+inline bool isBayerPattern(const std::string& pattern) {
+	return pattern == "RGGB" || pattern == "BGGR" || pattern == "GRBG" || pattern == "GBRG";
 }
 
 
-template <typename T>
-void super_pixel_BGGR(const std::valarray<T>& buf, std::valarray<T>& newbuf, int width, int height, int factor) {
-    int outRowLength = width / (2 * factor);
-    int outPlaneSize = outRowLength * (height / (2 * factor));
-    for (int row = 0, iout = 0; row + 1 < height; row += 2 * factor, iout++) {
-        for (int col = 0, jout = 0; col + 1 < width; col += 2 * factor, jout++) {
-            int idx = iout * outRowLength + jout;
-            int cur = row * width + col;
-            int right = cur + 1;
-            int down = cur + width;
-            int down_right = down + 1;
-
-            newbuf[idx] = buf[down_right];
-            float tmp = buf[right] / 2 + buf[down] / 2;
-            newbuf[idx + outPlaneSize] = (T)tmp;
-            newbuf[idx + outPlaneSize * 2] = buf[cur];
-        }
-    }
+// Returns the pattern of the 2x2 block at the first pixel of the file.
+//
+// BAYERPAT names the pattern at the top left of the image as it is shown. In a
+// BOTTOM-UP file the first row stored is the bottom one. That row starts with
+// the second row of the pattern if the image has an even number of rows, and
+// with the first if it has an odd number. XBAYROFF and YBAYROFF then shift the
+// pattern by columns and rows. Siril follows the same rules.
+inline std::string bayerPatternInFileOrder(std::string pattern, bool isTopDown, int height,
+                                           int xOffset, int yOffset) {
+	if (!isBayerPattern(pattern)) {
+		return "";
+	}
+	const bool flipped = !isTopDown && height % 2 == 0;
+	if (flipped != (yOffset % 2 != 0)) {
+		std::swap(pattern[0], pattern[2]);
+		std::swap(pattern[1], pattern[3]);
+	}
+	if (xOffset % 2 != 0) {
+		std::swap(pattern[0], pattern[1]);
+		std::swap(pattern[2], pattern[3]);
+	}
+	return pattern;
 }
 
 
+// Makes one colour pixel from each 2x2 block of the mosaic. newbuf holds three
+// planes of (width / 2) x (height / 2) pixels: red, green, blue. An odd last
+// row or column is left out.
 template <typename T>
-void super_pixel_GBRG(const std::valarray<T>& buf, std::valarray<T>& newbuf, int width, int height, int factor) {
-    int outRowLength = width / (2 * factor);
-    int outPlaneSize = outRowLength * (height / (2 * factor));
-    for (int row = 0, iout = 0; row + 1 < height; row += 2 * factor, iout++) {
-        for (int col = 0, jout = 0; col + 1 < width; col += 2 * factor, jout++) {
-            int idx = iout * outRowLength + jout;
-            int cur = row * width + col;
-            int right = cur + 1;
-            int down = cur + width;
-            int down_right = down + 1;
+void super_pixel(const std::valarray<T>& buf, std::valarray<T>& newbuf, int width, int height,
+                 const std::string& pattern) {
+	// Indexes into block[] below: cur, right, down, down_right.
+	int red, greenA, greenB, blue;
+	if (pattern == "RGGB")      { red = 0; greenA = 1; greenB = 2; blue = 3; }
+	else if (pattern == "BGGR") { red = 3; greenA = 1; greenB = 2; blue = 0; }
+	else if (pattern == "GBRG") { red = 2; greenA = 0; greenB = 3; blue = 1; }
+	else if (pattern == "GRBG") { red = 1; greenA = 0; greenB = 3; blue = 2; }
+	else throw std::invalid_argument("Unsupported Bayer pattern: " + pattern);
 
-            newbuf[idx] = buf[down];
-            float tmp = buf[cur] / 2 + buf[down_right] / 2;
-            newbuf[idx + outPlaneSize] = (T)tmp;
-            newbuf[idx + outPlaneSize * 2] = buf[right];
-        }
-    }
-}
+	const int outWidth = width / 2;
+	const int outHeight = height / 2;
+	if (outWidth <= 0 || outHeight <= 0) {
+		return;
+	}
+	const size_t outPlaneSize = (size_t)outWidth * outHeight;
+	const T* src = &buf[0];
+	T* dst = &newbuf[0];
 
-
-template <typename T>
-void super_pixel_GRBG(const std::valarray<T>& buf, std::valarray<T>& newbuf, int width, int height, int factor) {
-    int outRowLength = width / (2 * factor);
-    int outPlaneSize = outRowLength * (height / (2 * factor));
-    for (int row = 0, iout = 0; row + 1 < height; row += 2 * factor, iout++) {
-        for (int col = 0, jout = 0; col + 1 < width; col += 2 * factor, jout++) {
-            int idx = iout * outRowLength + jout;
-            int cur = row * width + col;
-            int right = cur + 1;
-            int down = cur + width;
-            int down_right = down + 1;
-
-            newbuf[idx] = buf[right];
-            float tmp = buf[cur] / 2 + buf[down_right] / 2;
-            newbuf[idx + outPlaneSize] = (T)tmp;
-            newbuf[idx + outPlaneSize * 2] = buf[down];
-        }
-    }
-}
-
-
-std::string flipBayerPatternVertically(const std::string& pattern) {
-    if (pattern.length() != 4) {
-        std::cerr << "Invalid Bayer pattern length. Pattern must be 4 characters long." << std::endl;
-        return "";
-    }
-
-    std::string flippedPattern = pattern;
-    std::swap(flippedPattern[0], flippedPattern[2]); // Swap R and G2
-    std::swap(flippedPattern[1], flippedPattern[3]); // Swap G1 and B
-
-    return flippedPattern;
+	concurrency::parallel_for(0, outHeight, [=](int iout) {
+		const T* even = src + (size_t)iout * 2 * width;
+		const T* odd = even + width;
+		T* out = dst + (size_t)iout * outWidth;
+		for (int jout = 0; jout < outWidth; jout++) {
+			const int col = 2 * jout;
+			const T block[4] = { even[col], even[col + 1], odd[col], odd[col + 1] };
+			out[jout] = block[red];
+			out[jout + outPlaneSize] = (T)(float)(block[greenA] / 2 + block[greenB] / 2);
+			out[jout + outPlaneSize * 2] = block[blue];
+		}
+	}, concurrency::static_partitioner());
 }
 
 #endif /* debayer_h */
